@@ -1,314 +1,340 @@
-// Ember Clash — the game loop: phases, rounds, the clock, hitstop, slow-mo,
-// the camera, and the combat events that turn hits into sparks, numbers and
-// sound. One fixed 60 fps step keeps the fight deterministic.
+// Ember Clash v2 — game loop, modes, rounds, camera, hitstop, slow-mo.
+// Modes: title (AI attract demo) -> intro -> fight -> roundEnd -> matchEnd.
+// The loop runs at a fixed 60 Hz step; hitstop freezes the fighters, KO
+// slow-mo stretches the final blow, the camera zooms in on the finish.
 
-import { VIEW, STAGE, ROUND, CAMERA, MOVES } from './config.js';
-import { Fighter } from './fighter.js';
-import { Keyboard, P1_KEYS, P2_KEYS, readPlayerInput } from './input.js';
-import { Sfx } from './audio.js';
-import { Brain } from './ai.js';
-import { drawFrame } from './render.js';
-import { applyShot } from './shots.js';
+import { VIEW_W, VIEW_H, GROUND_Y, ROUND_TIME, WINS_TO_TAKE_MATCH, KEYS_P1, KEYS_P2, HITSTOP, SHAKE } from './config.js';
+import { makeRng, rngRange } from './random.js';
+import { sfx, ensureAudio } from './audio.js';
+import { installInput, endFrameInput, readPlayerInput, wasPressed, anyKey } from './input.js';
+import { makeFighter, updateFighter, aiInput, knockOut, celebrate } from './fighters.js';
+import { drawGame } from './render.js';
+import { makeEmbers, updateEmbers } from './stage.js';
+import { getShotParams, applyShot } from './shots.js';
 
-const STEP = 1 / 60;
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+canvas.width = VIEW_W;
+canvas.height = VIEW_H;
 
-function easeOutBack(x) {
-  const c1 = 1.70158;
-  const c3 = c1 + 1;
-  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+const { shot, seed } = getShotParams();
+const rng = makeRng(seed);
+
+const G = {
+  mode: 'title',
+  frame: 0,
+  time: 0,
+  round: 1,
+  timer: ROUND_TIME,
+  fighters: [],
+  particles: [],
+  dmgNums: [],
+  embers: makeEmbers(9, 42),
+  camera: { zoom: 1, shakeX: 0, shakeY: 0 },
+  banner: null,
+  bannerSub: null,
+  bannerT: 0,
+  paused: false,
+  hitstop: 0,
+  slowmo: 0,
+  shakeMag: 0,
+  modeT: 0,
+  shot: null,
+};
+window.__game = G;
+
+function resetFighters() {
+  const a = makeFighter('kai', 430, 1);
+  const b = makeFighter('rin', 850, -1);
+  a.ai = { nextThink: 0, plan: {} };
+  b.ai = { nextThink: 0, plan: {} };
+  a._other = b;
+  b._other = a;
+  G.fighters = [a, b];
 }
 
-export class Game {
-  constructor(canvas) {
-    this.canvas = canvas;
-    this.ctx = canvas.getContext('2d');
-    this.keyboard = new Keyboard();
-    this.keyboard.attach();
-    this.sfx = new Sfx();
-    this.fighters = [new Fighter('kai', 700), new Fighter('rin', 1000)];
-    this.brains = [new Brain(11), new Brain(77)];
-    this.particles = [];
-    this.numbers = [];
-    this.camera = { zoom: CAMERA.zoom };
-    this.phase = 'title'; // title | intro | fight | roundEnd | over | paused
-    this.prevPhase = 'title';
-    this.round = 1;
-    this.timer = ROUND.time;
-    this.banner = null;
-    this.bannerAge = 0;
-    this.introT = 0;
-    this.roundEndT = 0;
-    this.hitstop = 0;
-    this.timeScale = 1;
-    this.shake = 0;
-    this.flash = 0;
-    this.t = 0;
-    this.acc = 0;
-    this.last = 0;
-    this.frozen = false; // a ?shot= scene renders once and holds still
-    this.events = [];
+function startRound() {
+  // Keep the match score: a new round resets positions and health, not wins.
+  const aw = G.fighters[0] ? G.fighters[0].wins : 0;
+  const bw = G.fighters[1] ? G.fighters[1].wins : 0;
+  resetFighters();
+  G.fighters[0].wins = aw;
+  G.fighters[1].wins = bw;
+  for (const f of G.fighters) { f.state = 'intro'; f.stateT = 0; }
+  G.mode = 'intro';
+  G.modeT = 0;
+  G.timer = ROUND_TIME;
+  G.banner = 'ROUND ' + G.round;
+  G.bannerSub = null;
+  G.bannerT = 0;
+  G.camera.zoom = 1;
+  sfx.round();
+}
+
+function startMatch() {
+  G.round = 1;
+  resetFighters();
+  for (const f of G.fighters) f.wins = 0;
+  startRound();
+}
+
+function endRound(winner, loser, reason) {
+  G.mode = 'roundEnd';
+  G.modeT = 0;
+  G.bannerT = 0;
+  winner.wins += 1;
+  if (reason === 'ko') {
+    G.banner = 'K.O.';
+    G.bannerSub = winner.def.name + ' TAKES ROUND ' + G.round;
+    knockOut(loser, winner.x < loser.x ? 1 : -1);
+    G.hitstop = HITSTOP.ko;
+    G.slowmo = 45;
+    G.shakeMag = SHAKE.ko;
+    sfx.ko();
+  } else {
+    G.banner = 'TIME UP';
+    G.bannerSub = winner.def.name + ' TAKES ROUND ' + G.round;
+    loser.state = 'hit';
+    loser.stateT = 0;
+    sfx.round();
+  }
+  celebrate(winner);
+}
+
+function spawnHitFx(e) {
+  const r = rng;
+  const count = e.kind === 'kick' ? 16 : 11;
+  for (let i = 0; i < count; i++) {
+    const a = rngRange(r, 0, Math.PI * 2);
+    const sp = rngRange(r, 2, 7.5);
+    G.particles.push({
+      kind: 'spark', x: e.x, y: e.y,
+      vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 1,
+      life: 12, maxLife: 16, size: 3,
+    });
+  }
+  G.particles.push({ kind: 'ring', x: e.x, y: e.y, vx: 0, vy: 0, life: 9, maxLife: 13, size: 36 });
+  G.dmgNums.push({
+    x: e.x + rngRange(r, -8, 8), y: e.y - 34, vy: -1.4,
+    life: 34, maxLife: 34, size: e.kind === 'kick' ? 36 : 30,
+    text: String(e.dmg), color: e.kind === 'kick' ? '#ff5a4d' : '#ffd24d',
+  });
+  G.hitstop = HITSTOP[e.kind] || 5;
+  G.shakeMag = SHAKE[e.kind] || 4;
+  if (e.kind === 'kick') sfx.kick(); else sfx.punch();
+}
+
+function spawnBlockFx(e) {
+  for (let i = 0; i < 6; i++) {
+    const a = rngRange(rng, -0.9, 0.9) + (e.x < 640 ? 0 : Math.PI);
+    G.particles.push({
+      kind: 'spark', x: e.x, y: e.y,
+      vx: Math.cos(a) * 4, vy: Math.sin(a) * 4,
+      life: 8, maxLife: 11, size: 2,
+    });
+  }
+  G.dmgNums.push({ x: e.x, y: e.y - 30, vy: -1, life: 24, maxLife: 24, size: 22, text: '1', color: '#9fd8ff' });
+  sfx.block();
+}
+
+function handleEvents(events) {
+  for (const e of events) {
+    if (e.type === 'hit') {
+      spawnHitFx(e);
+      if (e.ko && G.mode === 'fight') {
+        const loser = G.fighters.find((f) => f.hp <= 0);
+        const winner = G.fighters.find((f) => f.hp > 0);
+        if (loser && winner) endRound(winner, loser, 'ko');
+      }
+    } else if (e.type === 'block') {
+      spawnBlockFx(e);
+    } else if (e.type === 'swing') {
+      sfx.swing();
+    } else if (e.type === 'jump') {
+      sfx.jump();
+    }
+  }
+}
+
+function updateParticles() {
+  for (const p of G.particles) {
+    p.x += p.vx;
+    p.y += p.vy;
+    if (p.kind === 'spark') p.vy += 0.25;
+    if (p.kind === 'dust') { p.vx *= 0.96; p.vy *= 0.96; }
+    p.life--;
+  }
+  G.particles = G.particles.filter((p) => p.life > 0);
+  for (const n of G.dmgNums) {
+    n.y += n.vy;
+    n.life--;
+  }
+  G.dmgNums = G.dmgNums.filter((n) => n.life > 0);
+}
+
+function step() {
+  G.frame++;
+  G.time += 1 / 60;
+  G.modeT++;
+  G.bannerT++;
+  updateEmbers(G.embers, G.frame);
+  updateParticles();
+
+  // Camera: ease toward the target zoom, decay shake.
+  const targetZoom = G.mode === 'roundEnd' ? 1.22 : 1.0;
+  G.camera.zoom += (targetZoom - G.camera.zoom) * 0.05;
+  G.shakeMag *= 0.86;
+  if (G.shakeMag > 0.3) {
+    G.camera.shakeX = (rng() - 0.5) * 2 * G.shakeMag;
+    G.camera.shakeY = (rng() - 0.5) * 2 * G.shakeMag;
+  } else {
+    G.camera.shakeX = 0;
+    G.camera.shakeY = 0;
+  }
+  if (G.slowmo > 0) G.slowmo--;
+
+  if (G.hitstop > 0) {
+    G.hitstop--;
+    return; // fighters frozen, world still renders
   }
 
-  showBanner(text, sub, color, big = false) {
-    this.banner = { text, sub: sub ?? null, color: color ?? '#ffffff', big };
-    this.bannerAge = 0;
+  const [a, b] = G.fighters;
+
+  if (G.mode === 'title') {
+    // Attract demo: AI fights AI behind the title screen.
+    const events = [];
+    updateFighter(a, aiInput(a, b, G.frame, rng), b, events);
+    updateFighter(b, aiInput(b, a, G.frame, rng), a, events);
+    handleEvents(events);
+    if (a.hp <= 0 || b.hp <= 0) {
+      // Demo round over: reset quietly and keep fighting.
+      const aw = a.wins;
+      const bw = b.wins;
+      resetFighters();
+      G.fighters[0].wins = aw;
+      G.fighters[1].wins = bw;
+    }
+    return;
   }
 
-  startMatch() {
-    for (const f of this.fighters) f.roundsWon = 0;
-    this.round = 1;
-    this.startRound();
+  if (G.mode === 'intro') {
+    if (G.modeT === 55) {
+      G.banner = 'FIGHT!';
+      G.bannerSub = null;
+      G.bannerT = 0;
+      sfx.fight();
+    }
+    if (G.modeT >= 85) {
+      G.mode = 'fight';
+      G.banner = null;
+      for (const f of G.fighters) { f.state = 'idle'; f.stateT = 0; }
+    }
+    return;
   }
 
-  startRound() {
-    const [kai, rin] = this.fighters;
-    kai.reset(700);
-    rin.reset(1000);
-    this.particles.length = 0;
-    this.numbers.length = 0;
-    this.timer = ROUND.time;
-    this.timeScale = 1;
-    this.flash = 0;
-    this.shake = 0;
-    this.hitstop = 0;
-    this.phase = 'intro';
-    this.introT = 0;
-    this.showBanner(`ROUND ${this.round}`, null, '#ffffff');
+  if (G.mode === 'fight') {
+    G.timer -= 1 / 60;
+    if (G.timer <= 0) {
+      G.timer = 0;
+      const winner = a.hp === b.hp ? null : a.hp > b.hp ? a : b;
+      if (winner) {
+        const loser = winner === a ? b : a;
+        endRound(winner, loser, 'time');
+      } else {
+        startRound(); // draw: replay the round
+      }
+      return;
+    }
+    const events = [];
+    updateFighter(a, readPlayerInput(KEYS_P1), b, events);
+    updateFighter(b, readPlayerInput(KEYS_P2), a, events);
+    handleEvents(events);
+    return;
   }
 
-  endRound(winner, reason) {
-    winner.roundsWon += 1;
-    this.phase = 'roundEnd';
-    this.roundEndT = 0;
-    this.timeScale = 0.3; // KO slow-motion
-    this.flash = 30;
-    if (reason === 'ko') {
-      this.showBanner('K.O.!', `${winner.name} takes round ${this.round}`, '#ff5a3c', true);
+  if (G.mode === 'roundEnd') {
+    const events = [];
+    // Winner celebrates, loser stays down; no input.
+    updateFighter(a, null, b, events);
+    updateFighter(b, null, a, events);
+    if (G.modeT >= 170) {
+      const winner = a.wins > b.wins ? a : b;
+      if (winner.wins >= WINS_TO_TAKE_MATCH) {
+        G.mode = 'matchEnd';
+        G.modeT = 0;
+        sfx.win();
+      } else {
+        G.round++;
+        startRound();
+      }
+    }
+    return;
+  }
+
+  if (G.mode === 'matchEnd') {
+    return;
+  }
+}
+
+function handleMetaKeys() {
+  if (G.mode === 'title' && anyKey()) {
+    startMatch();
+    return;
+  }
+  if (wasPressed('KeyP') && (G.mode === 'fight' || G.mode === 'intro')) {
+    G.paused = !G.paused;
+  }
+  if (wasPressed('KeyR') && G.mode !== 'title') {
+    startMatch();
+  }
+  if (G.mode === 'matchEnd' && anyKey()) {
+    G.mode = 'title';
+    G.modeT = 0;
+    startDemo();
+  }
+}
+
+function startDemo() {
+  resetFighters();
+  G.mode = 'title';
+  G.modeT = 0;
+  G.banner = null;
+  G.camera.zoom = 1;
+}
+
+// Boot.
+installInput();
+window.addEventListener('keydown', () => ensureAudio(), { once: true });
+
+if (shot) {
+  // Deterministic screenshot scene: build the frozen state, render once.
+  startDemo();
+  applyShot(G, shot, seed);
+  drawGame(ctx, G);
+} else {
+  startDemo();
+  const STEP = 1 / 60;
+  let last = performance.now();
+  let acc = 0;
+  function frame(now) {
+    let dt = (now - last) / 1000;
+    last = now;
+    if (dt > 0.1) dt = 0.1;
+    if (!G.paused) {
+      acc += dt * (G.slowmo > 0 ? 0.35 : 1);
+      let guard = 0;
+      while (acc >= STEP && guard < 5) {
+        handleMetaKeys();
+        step();
+        acc -= STEP;
+        guard++;
+      }
     } else {
-      this.showBanner('TIME UP', `${winner.name} takes round ${this.round}`, '#ffd23f', true);
+      handleMetaKeys();
     }
+    drawGame(ctx, G);
+    endFrameInput();
+    requestAnimationFrame(frame);
   }
-
-  afterRound() {
-    this.timeScale = 1;
-    this.flash = 0;
-    const [kai, rin] = this.fighters;
-    const winner = kai.roundsWon >= ROUND.winsNeeded ? kai : rin.roundsWon >= ROUND.winsNeeded ? rin : null;
-    if (winner) {
-      winner.state = 'win';
-      winner.stateT = 0;
-      this.phase = 'over';
-      this.banner = null;
-      return;
-    }
-    this.round += 1;
-    this.startRound();
-  }
-
-  // One combat event becomes particles, a number, a sound, or a freeze.
-  handleEvents() {
-    for (const e of this.events) {
-      if (e.type === 'spark') {
-        const n = e.big ? 14 : 9;
-        for (let i = 0; i < n; i++) {
-          const a = (i / n) * Math.PI * 2 + Math.random() * 0.6;
-          const sp = (e.big ? 430 : 300) * (0.6 + Math.random() * 0.5);
-          this.particles.push({
-            x: e.x, y: e.y,
-            vx: Math.cos(a) * sp,
-            vy: Math.sin(a) * sp - 80,
-            life: 0.35, max: 0.35,
-            color: i % 2 ? '#ffd23f' : '#ff7a1a',
-            big: e.big,
-          });
-        }
-        this.shake = Math.max(this.shake, e.big ? 1.6 : 0.8);
-      } else if (e.type === 'number') {
-        this.numbers.push({ x: e.x, y: e.y, text: e.text, color: e.color, life: 0.8, max: 0.8 });
-      } else if (e.type === 'block') {
-        this.sfx.block();
-        this.particles.push({
-          x: e.x, y: e.y, vx: 0, vy: -40, life: 0.25, max: 0.25, color: '#9fd8ff', big: false,
-        });
-      } else if (e.type === 'ko') {
-        this.sfx.ko();
-        this.hitstop = Math.max(this.hitstop, 10);
-      } else if (e.type === 'swing') {
-        this.sfx.whiff();
-      } else if (e.type === 'jump') {
-        this.sfx.jump();
-      }
-    }
-    this.events.length = 0;
-  }
-
-  update(dt) {
-    this.t += dt;
-    if (this.banner) {
-      this.bannerAge += dt;
-      this.banner.scale = easeOutBack(Math.min(1, this.bannerAge / 0.18));
-    }
-    if (this.flash > 0) this.flash -= dt * 60;
-    if (this.shake > 0) this.shake = Math.max(0, this.shake - dt * 4);
-
-    // Ghost health bars drain toward real health.
-    for (const f of this.fighters) {
-      if (f.displayHp > f.hp) f.displayHp = Math.max(f.hp, f.displayHp - dt * 40);
-      else f.displayHp = f.hp;
-    }
-
-    // Particles and floating numbers always animate.
-    for (const p of this.particles) {
-      p.life -= dt;
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.vy += 900 * dt;
-    }
-    this.particles = this.particles.filter((p) => p.life > 0);
-    for (const n of this.numbers) {
-      n.life -= dt;
-      n.y -= 55 * dt;
-    }
-    this.numbers = this.numbers.filter((n) => n.life > 0);
-
-    if (this.phase === 'title') {
-      // The attract-mode demo: both fighters spar on AI behind the title.
-      const [kai, rin] = this.fighters;
-      const i1 = this.brains[0].decide(kai, rin, dt);
-      const i2 = this.brains[1].decide(rin, kai, dt);
-      kai.update(i1, rin, this.events, dt);
-      rin.update(i2, kai, this.events, dt);
-      kai.tryHit(rin, this.events);
-      rin.tryHit(kai, this.events);
-      this.handleEvents();
-      if (!kai.alive || !rin.alive) {
-        kai.reset(700);
-        rin.reset(1000);
-      }
-      if (this.keyboard.pressed('Enter')) {
-        this.sfx.ensure();
-        this.sfx.select();
-        this.startMatch();
-      }
-      return;
-    }
-
-    if (this.phase === 'intro') {
-      this.introT += dt * 60;
-      if (this.introT >= 90 && this.banner && this.banner.text !== 'FIGHT!') {
-        this.showBanner('FIGHT!', null, '#ffd23f');
-        this.sfx.bell();
-      }
-      if (this.introT >= ROUND.introFrames) {
-        this.banner = null;
-        this.phase = 'fight';
-      }
-      return;
-    }
-
-    if (this.phase === 'fight') {
-      this.timer -= dt;
-      if (this.hitstop > 0) {
-        this.hitstop -= dt * 60;
-        return;
-      }
-      const [kai, rin] = this.fighters;
-      const dtScaled = dt * this.timeScale;
-      const i1 = readPlayerInput(this.keyboard, P1_KEYS);
-      const i2 = readPlayerInput(this.keyboard, P2_KEYS);
-      kai.update(i1, rin, this.events, dtScaled);
-      rin.update(i2, kai, this.events, dtScaled);
-      const out1 = kai.tryHit(rin, this.events);
-      const out2 = rin.tryHit(kai, this.events);
-      if (out1 === 'hit' || out2 === 'hit') {
-        this.hitstop = Math.max(this.hitstop, MOVES.kick.hitstop);
-        this.sfx.punch();
-      }
-      if (out1 === 'ko' || out2 === 'ko') {
-        const winner = kai.alive ? kai : rin;
-        this.endRound(winner, 'ko');
-      } else if (this.timer <= 0) {
-        // Time over: the healthier fighter takes the round; a dead tie replays it.
-        if (kai.hp !== rin.hp) {
-          const winner = kai.hp > rin.hp ? kai : rin;
-          const loser = winner === kai ? rin : kai;
-          loser.state = 'ko';
-          loser.stateT = 0;
-          loser.hp = 0;
-          this.endRound(winner, 'time');
-        } else {
-          this.showBanner('DRAW', 'round replayed', '#ffffff', true);
-          this.phase = 'roundEnd';
-          this.roundEndT = -40; // a beat longer before the replay
-        }
-      }
-      this.handleEvents();
-      return;
-    }
-
-    if (this.phase === 'roundEnd') {
-      this.roundEndT += dt * 60;
-      if (this.roundEndT >= ROUND.koSlowFrames) {
-        // A draw replays the round with no win awarded.
-        if (this.banner && this.banner.text === 'DRAW') {
-          this.startRound();
-          return;
-        }
-        this.afterRound();
-      }
-      return;
-    }
-
-    if (this.phase === 'over') {
-      if (this.keyboard.pressed('KeyR') || this.keyboard.pressed('Space')) {
-        this.sfx.select();
-        this.startMatch();
-      }
-      return;
-    }
-  }
-
-  frame(now) {
-    const dt = Math.min(0.1, (now - this.last) / 1000 || STEP);
-    this.last = now;
-    if (!this.frozen) {
-      this.acc += dt;
-      let steps = 0;
-      while (this.acc >= STEP && steps < 5) {
-        this.update(STEP);
-        this.acc -= STEP;
-        steps++;
-      }
-      if (steps === 5) this.acc = 0;
-    }
-    drawFrame(this.ctx, this);
-    this.keyboard.endFrame();
-  }
-
-  run() {
-    const loop = (now) => {
-      this.frame(now);
-      requestAnimationFrame(loop);
-    };
-    requestAnimationFrame(loop);
-  }
+  requestAnimationFrame(frame);
 }
-
-function main() {
-  const canvas = document.getElementById('game');
-  const game = new Game(canvas);
-  // Exposed for play-testing and screenshots (harmless in the shipped game).
-  window.__game = game;
-  const params = new URLSearchParams(window.location.search);
-  const shot = params.get('shot');
-  if (shot) {
-    applyShot(game, shot);
-    game.frozen = true;
-  }
-  // Any keypress wakes the audio engine (browsers require a gesture).
-  window.addEventListener('keydown', () => game.sfx.ensure(), { once: true });
-  window.addEventListener('pointerdown', () => game.sfx.ensure(), { once: true });
-  game.run();
-}
-
-main();

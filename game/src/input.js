@@ -1,76 +1,61 @@
-// Ember Clash — keyboard input. Tracks held keys and one-frame presses, and
-// keeps the page from scrolling when the fighters use arrows or space.
+// Ember Clash v2 — keyboard input. Tracks held keys and per-frame presses.
+// Movement keys are read every frame; attack keys fire on the press edge.
 
-const PREVENT = new Set([
-  'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space',
-]);
+import { KEYS_P1, KEYS_P2, META_KEYS } from './config.js';
 
-export class Keyboard {
-  constructor() {
-    this.down = new Set();
-    this.justPressed = new Set();
-    this._onDown = (e) => {
-      if (PREVENT.has(e.code)) e.preventDefault();
-      if (!e.repeat) this.justPressed.add(e.code);
-      this.down.add(e.code);
-    };
-    this._onUp = (e) => {
-      this.down.delete(e.code);
-    };
-    this._onBlur = () => {
-      this.down.clear();
-      this.justPressed.clear();
-    };
-  }
+const held = new Set();
+const pressed = new Set();
+let anyKeyPressed = false;
 
-  attach() {
-    window.addEventListener('keydown', this._onDown);
-    window.addEventListener('keyup', this._onUp);
-    window.addEventListener('blur', this._onBlur);
-  }
-
-  // Call once per frame after the game has read the presses.
-  endFrame() {
-    this.justPressed.clear();
-  }
-
-  held(code) {
-    return this.down.has(code);
-  }
-
-  pressed(code) {
-    return this.justPressed.has(code);
-  }
+export function installInput() {
+  const gameKeys = new Set([
+    ...Object.values(KEYS_P1),
+    ...Object.values(KEYS_P2),
+    ...META_KEYS,
+  ]);
+  window.addEventListener('keydown', (e) => {
+    if (gameKeys.has(e.code)) e.preventDefault();
+    if (!e.repeat) {
+      held.add(e.code);
+      pressed.add(e.code);
+      anyKeyPressed = true;
+    }
+  });
+  window.addEventListener('keyup', (e) => {
+    held.delete(e.code);
+  });
+  window.addEventListener('blur', () => {
+    held.clear();
+    pressed.clear();
+  });
 }
 
-// Per-player control maps: P1 on WASD + F/G, P2 on the arrows + K/L.
-export const P1_KEYS = {
-  left: 'KeyA',
-  right: 'KeyD',
-  jump: 'KeyW',
-  block: 'KeyS',
-  punch: 'KeyF',
-  kick: 'KeyG',
-};
+// Call once per frame after the game has consumed input.
+export function endFrameInput() {
+  pressed.clear();
+  anyKeyPressed = false;
+}
 
-export const P2_KEYS = {
-  left: 'ArrowLeft',
-  right: 'ArrowRight',
-  jump: 'ArrowUp',
-  block: 'ArrowDown',
-  punch: 'KeyK',
-  kick: 'KeyL',
-};
+export function isHeld(code) {
+  return held.has(code);
+}
 
-// Reads one player's intent out of the keyboard: a plain object the fighter
-// and the AI both speak, so human and computer inputs are interchangeable.
-export function readPlayerInput(keyboard, keys) {
+export function wasPressed(code) {
+  return pressed.has(code);
+}
+
+export function anyKey() {
+  return anyKeyPressed;
+}
+
+// Read a player's directional + attack intent from the keyboard.
+export function readPlayerInput(keys) {
   return {
-    left: keyboard.held(keys.left),
-    right: keyboard.held(keys.right),
-    jump: keyboard.pressed(keys.jump),
-    block: keyboard.held(keys.block),
-    punch: keyboard.pressed(keys.punch),
-    kick: keyboard.pressed(keys.kick),
+    left: isHeld(keys.left),
+    right: isHeld(keys.right),
+    jump: wasPressed(keys.jump),
+    block: isHeld(keys.block),
+    punch: wasPressed(keys.punch),
+    kick: wasPressed(keys.kick),
   };
 }

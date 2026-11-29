@@ -8,7 +8,7 @@
   html, body {
     margin: 0;
     padding: 0;
-    background: #07070f;
+    background: #07030f;
     height: 100%;
     overflow: hidden;
   }
@@ -16,37 +16,18 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    font-family: "Trebuchet MS", "Segoe UI", Verdana, sans-serif;
-  }
-  #wrap {
-    position: relative;
-    width: 1280px;
-    height: 800px;
-    box-shadow: 0 0 80px rgba(255, 122, 26, 0.12), 0 0 40px rgba(63, 167, 255, 0.10);
   }
   canvas {
     display: block;
-    width: 1280px;
-    height: 800px;
-    background: #0d0d24;
-  }
-  #hint {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: -26px;
-    text-align: center;
-    color: #5a5a7a;
-    font-size: 12px;
-    letter-spacing: 1px;
+    width: min(100vw, 160vh);
+    height: min(100vh, 62.5vw);
+    image-rendering: auto;
+    background: #0b0620;
   }
 </style>
 </head>
 <body>
-<div id="wrap">
-  <canvas id="game" width="1280" height="800"></canvas>
-  <div id="hint">EMBER CLASH — P1: A/D MOVE &nbsp;W JUMP &nbsp;S BLOCK &nbsp;F PUNCH &nbsp;G KICK &nbsp;&nbsp;|&nbsp;&nbsp; P2: ARROWS MOVE &nbsp;UP JUMP &nbsp;DOWN BLOCK &nbsp;K PUNCH &nbsp;L KICK</div>
-</div>
+<canvas id="game" width="1280" height="800"></canvas>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>
