@@ -1,7 +1,6 @@
-// Ember Clash — seeded randomness. One file, one job: every die roll in the
-// game comes from a mulberry32 stream, so the same seed always plays the
-// same demo, the same screenshot scenes and the same self-test.
-export function mulberry32(seed) {
+// Seeded RNG (mulberry32) — deterministic AI demos, embers and particles so a
+// staged screenshot renders byte-identical every time.
+export function makeRng(seed) {
   let a = seed >>> 0;
   return function next() {
     a |= 0;
@@ -16,6 +15,6 @@ export function range(rng, lo, hi) {
   return lo + rng() * (hi - lo);
 }
 
-export function pick(rng, list) {
-  return list[Math.floor(rng() * list.length)];
+export function pick(rng, arr) {
+  return arr[Math.floor(rng() * arr.length)];
 }
