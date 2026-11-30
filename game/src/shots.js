@@ -1,167 +1,116 @@
-// Ember Clash v2 — deterministic screenshot scenes (?shot=title|clash|ko|fight).
-// Each scene builds one frozen game state and the page renders it once, so a
-// screenshot is the same image on every run. No game loop ticks in shot mode.
+// Ember Clash — screenshot scenes. One file, one job: drive the real match
+// forward from a fresh seeded world, with scripted inputs or the demo AI,
+// and freeze it on the frame each screenshot needs. Every pixel still
+// comes from the game's own render code, and the same seed always gives
+// the same frame.
+import { STEP } from './config.js';
+import { aiInput, createMatch, stepMatch } from './fighters.js';
+import { IDLE_INPUT } from './input.js';
 
-import { GROUND_Y } from './config.js';
-import { makeFighter, knockOut, celebrate } from './fighters.js';
-import { makeRng, rngRange } from './random.js';
+function run(match, frames, script) {
+  for (let i = 0; i < frames; i += 1) {
+    const [inKai, inRin] = script(i);
+    stepMatch(match, STEP, inKai, inRin);
+  }
+}
 
-export function getShotParams() {
-  const q = new URLSearchParams(window.location.search);
-  return {
-    shot: q.get('shot') || null,
-    seed: parseInt(q.get('seed') || '1', 10) || 1,
+function both(moveKai, moveRin) {
+  return () => [{ ...IDLE_INPUT, move: moveKai }, { ...IDLE_INPUT, move: moveRin }];
+}
+
+// Title: five seconds of AI demo behind the cover screen.
+function titleScene(match) {
+  run(match, 300, () => [aiInput(match, match.kai, match.rin), aiInput(match, match.rin, match.kai)]);
+  return { screen: 'title' };
+}
+
+// Clash: both walk in, KAI kicks as RIN steps in to punch — frozen on the
+// frame the kick lands, ring, sparks and a big "12" in the air. The camera
+// is pushed in a little so the fighters fill the cover frame.
+function clashScene(match) {
+  match.zoom = 1.12;
+  match.zoomTarget = 1.12;
+  run(match, 60, both(0, 0)); // let the ROUND 1 intro play out
+  run(match, 30, both(1, -1));
+  let frozen = false;
+  for (let i = 0; i < 90 && !frozen; i += 1) {
+    const inKai = { ...IDLE_INPUT };
+    const inRin = { ...IDLE_INPUT };
+    if (i === 0) inKai.kick = true;
+    if (i === 6) inRin.punch = true;
+    stepMatch(match, STEP, inKai, inRin);
+    if (match.hitstop > 0) frozen = true;
+  }
+  return { screen: 'fight' };
+}
+
+// Fight: a real exchange — punches, a blocked kick, a kick back — ending
+// mid-kick with KAI's super meter full and RIN's nearly there.
+function fightScene(match) {
+  match.kai.meter = 100;
+  match.rin.meter = 58;
+  run(match, 60, both(0, 0));
+  run(match, 30, both(1, -1));
+  const script = (i) => {
+    const inKai = { ...IDLE_INPUT };
+    const inRin = { ...IDLE_INPUT };
+    if (i === 0) inKai.punch = true;
+    if (i === 26) inKai.punch = true;
+    if (i >= 48 && i < 66) inRin.block = true;
+    if (i === 52) inKai.kick = true;
+    if (i === 78) inRin.kick = true;
+    if (i === 108) inKai.punch = true;
+    if (i === 128) inRin.punch = true;
+    if (i === 148) inKai.kick = true;
+    if (i >= 150) inKai.move = 0;
+    return [inKai, inRin];
   };
+  run(match, 162, script);
+  return { screen: 'fight' };
 }
 
-function sparkBurst(G, x, y, count, rng) {
-  for (let i = 0; i < count; i++) {
-    const a = rngRange(rng, 0, Math.PI * 2);
-    const sp = rngRange(rng, 2, 7);
-    G.particles.push({
-      kind: 'spark',
-      x, y,
-      vx: Math.cos(a) * sp,
-      vy: Math.sin(a) * sp - 1,
-      life: 10, maxLife: 14,
-      size: 3,
-    });
-  }
-  G.particles.push({ kind: 'ring', x, y, vx: 0, vy: 0, life: 8, maxLife: 12, size: 34 });
-}
-
-function dustPuff(G, x, y, count, rng) {
-  for (let i = 0; i < count; i++) {
-    G.particles.push({
-      kind: 'dust',
-      x: x + rngRange(rng, -14, 14),
-      y: y + rngRange(rng, -4, 2),
-      vx: rngRange(rng, -1, 1),
-      vy: rngRange(rng, -0.6, -0.1),
-      life: 16, maxLife: 22,
-      size: rngRange(rng, 3, 6),
-    });
-  }
-}
-
-// Build the frozen state for one named shot. Mutates G and returns it.
-export function applyShot(G, name, seed) {
-  const rng = makeRng(seed * 7919 + name.length * 131);
-  G.shot = name;
-  G.particles = [];
-  G.dmgNums = [];
-  G.camera.zoom = 1;
-  G.camera.shakeX = 0;
-  G.camera.shakeY = 0;
-  G.banner = null;
-  G.bannerSub = null;
-  G.paused = false;
-
-  if (name === 'title') {
-    // Title screen over a live-looking attract fight: KAI mid-punch, RIN reeling.
-    G.mode = 'title';
-    G.frame = 240;
-    G.time = 4;
-    const kai = makeFighter('kai', 520, 1);
-    const rin = makeFighter('rin', 640, -1);
-    kai.state = 'attack';
-    kai.attackKind = 'punch';
-    kai.stateT = 6;
-    rin.state = 'hit';
-    rin.stateT = 3;
-    rin._lastHitKind = 'punch';
-    rin.hp = 82;
-    rin.hpGhost = 88;
-    G.fighters = [kai, rin];
-    sparkBurst(G, 660, 520, 10, rng);
-    G.dmgNums.push({ x: 690, y: 470, vy: 0, life: 20, maxLife: 30, size: 30, text: '7', color: '#ffd24d' });
-    return G;
-  }
-
-  if (name === 'clash') {
-    // Mid-fight clash: KAI's punch lands on RIN, sparks + damage number frozen.
-    G.mode = 'fight';
-    G.frame = 420;
-    G.time = 7;
-    G.round = 1;
-    G.timer = 47;
-    const kai = makeFighter('kai', 560, 1);
-    const rin = makeFighter('rin', 660, -1);
-    kai.state = 'attack';
-    kai.attackKind = 'punch';
-    kai.stateT = 6;
-    rin.state = 'hit';
-    rin.stateT = 4;
-    rin._lastHitKind = 'punch';
-    rin.hp = 78;
-    rin.hpGhost = 85;
-    rin.vx = 2;
-    G.fighters = [kai, rin];
-    G.camera.zoom = 1.3;
-    sparkBurst(G, 690, 520, 22, rng);
-    dustPuff(G, 560, GROUND_Y, 5, rng);
-    G.dmgNums.push({ x: 720, y: 460, vy: 0, life: 22, maxLife: 30, size: 42, text: '7', color: '#ffd24d' });
-    return G;
-  }
-
-  if (name === 'ko') {
-    // KO moment: RIN down, KAI celebrating, big K.O. banner, zoomed camera.
-    G.mode = 'roundEnd';
-    G.frame = 600;
-    G.time = 10;
-    G.round = 2;
-    G.timer = 23;
-    const kai = makeFighter('kai', 560, 1);
-    const rin = makeFighter('rin', 700, -1);
-    celebrate(kai);
-    kai.stateT = 24;
-    kai.hp = 62;
-    kai.hpGhost = 62;
-    kai.wins = 1;
-    knockOut(rin, 1);
-    rin.x = 720;
-    rin.y = GROUND_Y;
-    G.fighters = [kai, rin];
-    G.camera.zoom = 1.22;
-    G.banner = 'K.O.';
-    G.bannerSub = 'KAI TAKES ROUND 2';
-    G.bannerT = 10;
-    sparkBurst(G, 700, 560, 18, rng);
-    for (let i = 0; i < 8; i++) {
-      G.particles.push({
-        kind: 'ember', x: 640 + rngRange(rng, -80, 140), y: 480 + rngRange(rng, -60, 60),
-        vx: 0, vy: 0, life: 20, maxLife: 30, size: rngRange(rng, 2, 4),
-      });
-    }
-    G.dmgNums.push({ x: 760, y: 440, vy: 0, life: 18, maxLife: 30, size: 40, text: '12', color: '#ff5a4d' });
-    return G;
-  }
-
-  // 'fight': a second angle — KAI's jumping kick into RIN's block.
-  G.mode = 'fight';
-  G.frame = 300;
-  G.time = 5;
-  G.round = 2;
-  G.timer = 38;
-  const kai = makeFighter('kai', 500, 1);
-  const rin = makeFighter('rin', 640, -1);
-  kai.state = 'attack';
-  kai.attackKind = 'kick';
-  kai.stateT = 11;
-  kai.y = GROUND_Y - 60;
-  kai.onGround = false;
-  rin.state = 'block';
-  rin.stateT = 4;
-  rin.hp = 71;
-  rin.hpGhost = 72;
-  kai.hp = 84;
-  kai.hpGhost = 84;
+// KO: the genuine round-end state, staged at its most dramatic frame —
+// RIN down, KAI in his win pose, K.O. banner up, camera zoomed in.
+function koScene(match) {
+  run(match, 60, both(0, 0));
+  run(match, 30, both(1, -1));
+  const { kai, rin } = match;
+  rin.hp = 0;
+  rin.state = 'ko';
+  rin.t = 0.6;
+  rin.vx = -200;
+  rin.x = kai.x + 170;
+  kai.state = 'win';
+  kai.t = 0.5;
   kai.wins = 1;
-  rin.wins = 1;
-  G.fighters = [kai, rin];
-  G.camera.zoom = 1.15;
-  dustPuff(G, 500, GROUND_Y, 8, rng);
-  sparkBurst(G, 668, 540, 8, rng);
-  G.dmgNums.push({ x: 700, y: 480, vy: 0, life: 20, maxLife: 30, size: 26, text: '1', color: '#9fd8ff' });
-  return G;
+  kai.meter = 100;
+  match.phase = 'roundEnd';
+  match.phaseT = 0.6;
+  match.roundWinner = kai;
+  match.timeout = false;
+  match.timer = 41;
+  match.zoom = 1.22;
+  match.zoomTarget = 1.22;
+  match.slowmoT = 0.4;
+  match.shake = 8;
+  match.banner = { text: 'K.O.!', sub: 'KAI takes the round', t: 0.6, dur: 1.9 };
+  match.rings.push({ x: rin.x, y: rin.y - 100, r: 60, vr: 700, t: 0.1, dur: 0.6, color: '#ff7a1a', width: 9 });
+  match.sparks.push({ x: rin.x - 40, y: rin.y - 140, t: 0.05, dur: 0.3, kind: 'hit', color: '#ffc46b' });
+  match.numbers.push({ x: rin.x - 40, y: rin.y - 190, text: '12', color: '#ffc46b', t: 0.05, dur: 0.7, size: 40 });
+  return { screen: 'fight' };
+}
+
+export function stageShot(name, match) {
+  if (name === 'title') return titleScene(match);
+  if (name === 'clash') return clashScene(match);
+  if (name === 'fight') return fightScene(match);
+  if (name === 'ko') return koScene(match);
+  return titleScene(match);
+}
+
+// A fresh match with its stage, for the shot and self-test modes.
+export function freshMatch(seed, createStage) {
+  const match = createMatch(seed);
+  match.stage = createStage(seed);
+  return match;
 }

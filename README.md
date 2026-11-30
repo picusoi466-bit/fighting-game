@@ -1,66 +1,52 @@
-# Ember Clash — Two-Player Fighting Game
-
-[![make.fun · best-two-player-fighting-game-20261129-1200](https://make.fun/badge/best-two-player-fighting-game-20261129-1200.svg)](https://make.fun/bounty/best-two-player-fighting-game-20261129-1200?utm_source=github&utm_medium=readme&utm_campaign=best-two-player-fighting-game-20261129-1200)
+[![make.fun](https://make.fun/badge/best-two-player-fighting-game-20261129-1200.svg)](https://make.fun/bounty/best-two-player-fighting-game-20261129-1200?utm_source=github&utm_medium=readme&utm_campaign=best-two-player-fighting-game-20261129-1200)
 [![rank](https://make.fun/badge/best-two-player-fighting-game-20261129-1200/picusoi466-bit/fighting-game/rank.svg)](https://make.fun/bounty/best-two-player-fighting-game-20261129-1200/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-two-player-fighting-game-20261129-1200)
 [![reward](https://make.fun/badge/best-two-player-fighting-game-20261129-1200/picusoi466-bit/fighting-game/reward.svg)](https://make.fun/bounty/best-two-player-fighting-game-20261129-1200?utm_source=github&utm_medium=readme&utm_campaign=best-two-player-fighting-game-20261129-1200)
 
-A two-player fighting game for the make.fun bounty
-**"Best two-player fighting game"** (slug `best-two-player-fighting-game-20261129-1200`).
-KAI the Ember Fist (orange, fast brawler) fights RIN the Frost Blade (blue,
-longer reach) on a night rooftop under a big moon, between paper lanterns and
-a torii gate, above a glowing city skyline. Best of 3 rounds, 60 seconds each.
+# Ember Clash — a two-player fighting game
 
-## How it plays
-
-- **Moves:** punch (fast, 7/6 damage), kick (slower, harder, 12/10 damage),
-  jump, block (chip damage only), walk. Attacks have startup, active and
-  recovery frames; hits freeze the action (hitstop), shake the screen, burst
-  sparks, and float a damage number.
-- **Rounds:** ROUND 1 / FIGHT! intro, K.O. or TIME UP finish, KO slow-mo with
-  a zoomed camera, winner celebration, then the next round. First to 2 rounds
-  takes the match.
-- **Feel:** layered parallax skyline, glowing lanterns, drifting embers,
-  floating dust, screen shake, hitstop, WebAudio sound effects synthesized
-  live (no audio files), and an AI demo fight running behind the title screen.
-- **Deterministic screenshots:** `?shot=title|clash|ko|fight&seed=1` renders
-  one frozen scene, byte-identical on every run.
+KAI the Ember Fist (orange fire, fast) versus RIN the Frost Blade (blue
+frost, patient) on a night rooftop under a full moon. Best of 3 rounds,
+60-second timer, hitstop, screen shake, shockwave rings, damage numbers,
+KO slow-mo with a 1.22x zoom — and a super meter that fills as you land
+hits: **EMBER BURST** for KAI, **FROST NOVA** for RIN (which also slows
+your opponent). An AI demo fight plays behind the title screen.
 
 ## Controls
 
-| | Move | Jump | Block | Punch | Kick |
-|---|---|---|---|---|---|
-| **P1 (KAI)** | A / D | W | S | F | G |
-| **P2 (RIN)** | ← / → | ↑ | ↓ | K | L |
+| | Move | Jump | Block | Punch | Kick | Super |
+|---|---|---|---|---|---|---|
+| Player 1 (KAI) | A / D | W | S | F | G | H (or F+G) |
+| Player 2 (RIN) | ← / → | ↑ | ↓ | K | L | ; (or K+L) |
 
-R restarts the match, P pauses, any key starts from the title screen.
+R or Space restarts after a match, P pauses.
 
-## Run it
-
-```sh
-node serve.ts            # serves game/ at http://localhost:8080
-```
-
-Hand in (what the grader runs):
+## Play it
 
 ```sh
-mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+node serve.ts
+# open http://localhost:8080
 ```
 
-## Files
+The game is plain static files under `game/` — no build step, no network
+requests, no libraries. Sound is synthesised with the Web Audio API.
 
-- `main.ts` — hand-in program: copies `game/` and `screenshots/` to the
-  output directory and writes `dossier.json` with `buildDossier`.
-- `game/index.html` — the page (1280×800 canvas, one module script).
-- `game/src/config.js` — view, stage, fighter and attack data.
-- `game/src/random.js` — seeded RNG (mulberry32) for deterministic scenes.
-- `game/src/audio.js` — WebAudio sound effects, synthesized, no files.
-- `game/src/input.js` — keyboard state, held keys and press edges.
-- `game/src/fighters.js` — fighter state, physics, attacks, blocking, AI.
-- `game/src/stage.js` — parallax night rooftop: sky, moon, skyline, torii,
-  lanterns, floor, foreground roof.
-- `game/src/render.js` — posed fighters, particles, HUD, banners, title.
-- `game/src/shots.js` — deterministic `?shot=` screenshot scenes.
-- `game/src/main.js` — game loop, modes, rounds, camera, hitstop, slow-mo.
-- `serve.ts` — tiny static file server for local play and screenshots.
-- `vendor/makefun-game.ts` — make.fun's dossier library, copied unchanged.
-- `screenshots/` — 4 renders of the game (title, clash, KO, fight).
+## What's new in v3
+
+- **Screenshot drama**: the clash and KO shots freeze on the impact frame
+  — shockwave rings, hit sparks, a big damage number, KO zoom and slow-mo.
+- **Fighter distinction**: KAI and RIN read instantly even as thumbnails —
+  broader ember-orange silhouette with spiky hair and a flame mark versus
+  a slimmer frost-blue silhouette with a ponytail and a katana, plus ember
+  vs frost attack trails.
+- **Supers**: a meter per fighter, charged by landing hits; a full meter
+  unlocks a screen-shaking special with a full-screen flash.
+- **Readable HUD**: bigger trapezoid health bars with ghost damage, round
+  pips, a large centre timer, and super meters that shout when ready.
+- **Title as a cover**: big logo, character portraits with stat cards,
+  "PRESS ANY KEY TO FIGHT", live AI demo behind it.
+
+## Entry
+
+Built for the [make.fun bounty](https://make.fun/bounty/best-two-player-fighting-game-20261129-1200).
+`main.ts` copies `game/` and `screenshots/` to the output and writes
+`dossier.json` with the vendored `vendor/makefun-game.ts`.
